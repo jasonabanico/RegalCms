@@ -1,0 +1,254 @@
+"""
+RegalCMS GraphQL API. Same shape as RedGraniteCms: PascalCase root fields, camelCase type fields,
+upper-case enum values.
+"""
+scalar DateTime @scalar(class: "App\\GraphQL\\Scalars\\DateTime")
+scalar Any @scalar(class: "App\\GraphQL\\Scalars\\Any")
+
+enum ItemStatus {
+    DRAFT @enum(value: "Draft")
+    PUBLISHED @enum(value: "Published")
+    ARCHIVED @enum(value: "Archived")
+}
+
+enum ItemVisibility {
+    "Visible to everyone, including anonymous users."
+    PUBLIC @enum(value: "Public")
+    "Visible to any authenticated user."
+    AUTHENTICATED @enum(value: "Authenticated")
+    "Visible only to explicitly granted users or roles."
+    RESTRICTED @enum(value: "Restricted")
+    "Visible only to the owner."
+    PRIVATE @enum(value: "Private")
+}
+
+"Universal CMS content node. contentType tells consumers how to read metadata."
+type Item {
+    id: ID!
+    ownerId: String! @rename(attribute: "owner_id")
+    contentType: String! @rename(attribute: "content_type")
+    title: String!
+    summary: String
+    content: String
+    parentId: String @rename(attribute: "parent_id")
+    ancestorIds: [String!]! @rename(attribute: "ancestor_ids")
+    sortOrder: Int! @rename(attribute: "sort_order")
+    metadata: Any
+    tags: [String!]!
+    status: ItemStatus! @field(resolver: "App\\GraphQL\\ItemFields@status")
+    publishedAt: DateTime @rename(attribute: "published_at")
+    publishedBy: String @rename(attribute: "published_by")
+    visibility: ItemVisibility! @field(resolver: "App\\GraphQL\\ItemFields@visibility")
+    slug: String
+    language: String!
+    createdAt: DateTime! @rename(attribute: "created_at")
+    createdBy: String @rename(attribute: "created_by")
+    lastModifiedAt: DateTime! @rename(attribute: "last_modified_at")
+    lastModifiedBy: String @rename(attribute: "last_modified_by")
+}
+
+"""
+Item fields for AddItem and UpdateItem. status and visibility are names, matched case-insensitively.
+metadataJson is a JSON object as a string.
+"""
+input ItemInput {
+    id: String
+    ownerId: String
+    contentType: String!
+    title: String!
+    summary: String
+    content: String
+    status: String
+    visibility: String
+    language: String
+    slug: String
+    parentId: String
+    ancestorIds: [String!]
+    sortOrder: Int
+    metadataJson: String
+    tags: [String!]
+}
+
+# ---------------------------------------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------------------------------------
+
+enum SearchSort {
+    RELEVANCE
+    NEWEST
+    OLDEST
+    UPDATED
+}
+
+input TermFilterInput {
+    attribute: String!
+    anyOf: [String!]!
+}
+
+input RangeFilterInput {
+    attribute: String!
+    min: Float
+    max: Float
+}
+
+input DateRangeFilterInput {
+    attribute: String!
+    from: DateTime
+    to: DateTime
+}
+
+input FlagFilterInput {
+    attribute: String!
+    value: Boolean!
+}
+
+input GeoFilterInput {
+    latitude: Float!
+    longitude: Float!
+    radiusMetres: Float!
+}
+
+input NumberSortInput {
+    attribute: String!
+    descending: Boolean = false
+}
+
+"Filters name attributes from the site's search schema (config/search.php), not columns."
+input SearchInput {
+    text: String
+    contentTypes: [String!]
+    language: String
+    terms: [TermFilterInput!]
+    ranges: [RangeFilterInput!]
+    dateRanges: [DateRangeFilterInput!]
+    flags: [FlagFilterInput!]
+    near: GeoFilterInput
+    sort: SearchSort = RELEVANCE
+    orderByNumber: NumberSortInput
+    skip: Int = 0
+    take: Int = 20
+}
+
+"One search result. attributes holds the filter values by attribute name."
+type SearchHit {
+    itemId: String!
+    contentType: String!
+    language: String!
+    slug: String!
+    url: String!
+    title: String!
+    summary: String
+    imageUrl: String
+    latitude: Float
+    longitude: Float
+    publishedAt: DateTime!
+    updatedAt: DateTime!
+    attributes: Any
+    extras: Any
+}
+
+type SearchResult {
+    items: [SearchHit!]!
+    total: Int!
+}
+
+# ---------------------------------------------------------------------------------------------
+# Ledger
+# ---------------------------------------------------------------------------------------------
+
+"One append-only ledger row."
+type LedgerEntry {
+    id: ID!
+    kind: String!
+    subjectItemId: String @rename(attribute: "subject_item_id")
+    key: String
+    occurredAt: DateTime! @rename(attribute: "occurred_at")
+    recordedAt: DateTime! @rename(attribute: "recorded_at")
+    number: Float
+    text: String
+    data: Any
+    actorId: String @rename(attribute: "actor_id")
+    expiresAt: DateTime @rename(attribute: "expires_at")
+}
+
+"A registered ledger kind and what each entry of it must carry."
+type LedgerKind {
+    kind: String!
+    requireSubject: Boolean!
+    requireKey: Boolean!
+    requireNumber: Boolean!
+    requireText: Boolean!
+    requiredData: [String!]!
+    retentionDays: Int
+}
+
+"dataJson is a JSON object as a string. The actor is the signed-in user."
+input LedgerEntryInput {
+    kind: String!
+    subjectItemId: String
+    key: String
+    occurredAt: DateTime
+    number: Float
+    text: String
+    dataJson: String
+    expiresAt: DateTime
+}
+
+type Query {
+    """
+    One item. Give id or slug; optionally filter by status and visibility.
+      GetItem(id: "...")                                          admin lookup by id
+      GetItem(slug: "about", status: PUBLISHED, visibility: PUBLIC) public page by slug
+    """
+    GetItem(id: String, slug: String, status: ItemStatus, visibility: ItemVisibility): Item
+        @field(resolver: "App\\GraphQL\\Queries\\ItemQuery@getItem")
+
+    """
+    Items with optional filters and paging.
+      GetItems(count: 10)                                            admin listing
+      GetItems(contentType: "blog-post", status: PUBLISHED, count: 20) blog listing
+      GetItems(isoMaxDate: "2025-01-01T00:00:00Z", count: 10)         paging by last modified
+    """
+    GetItems(
+        status: ItemStatus
+        visibility: ItemVisibility
+        contentType: String
+        isoMaxDate: String
+        count: Int
+        skip: Int = 0
+    ): [Item!]! @field(resolver: "App\\GraphQL\\Queries\\ItemQuery@getItems")
+
+    "Searches this site's published, public items."
+    Search(input: SearchInput!): SearchResult! @field(resolver: "App\\GraphQL\\Queries\\SearchQuery")
+
+    "The newest entry for a kind and key: the current value of a series."
+    LedgerLatest(kind: String!, key: String!, subjectItemId: String): LedgerEntry
+        @guard
+        @field(resolver: "App\\GraphQL\\Queries\\LedgerQuery@latest")
+
+    "Entries of a kind, filtered and paged. take is capped at 1000."
+    LedgerHistory(
+        kind: String!
+        key: String
+        subjectItemId: String
+        from: DateTime
+        to: DateTime
+        skip: Int = 0
+        take: Int = 100
+        newestFirst: Boolean = true
+    ): [LedgerEntry!]! @guard @field(resolver: "App\\GraphQL\\Queries\\LedgerQuery@history")
+
+    "The ledger kinds this site accepts."
+    LedgerKinds: [LedgerKind!]! @guard @field(resolver: "App\\GraphQL\\Queries\\LedgerQuery@kinds")
+}
+
+type Mutation {
+    AddItem(item: ItemInput!): Item @guard @field(resolver: "App\\GraphQL\\Mutations\\ItemMutation@addItem")
+    UpdateItem(item: ItemInput!): Item @guard @field(resolver: "App\\GraphQL\\Mutations\\ItemMutation@updateItem")
+    DeleteItem(id: String!): Boolean! @guard @field(resolver: "App\\GraphQL\\Mutations\\ItemMutation@deleteItem")
+
+    "Appends a ledger entry. Entries cannot be edited or deleted."
+    AppendLedgerEntry(entry: LedgerEntryInput!): LedgerEntry!
+        @guard
+        @field(resolver: "App\\GraphQL\\Mutations\\LedgerMutation@append")
+}
